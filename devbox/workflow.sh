@@ -145,7 +145,8 @@ case "$WORKFLOW_STEP" in
             branch="minion/$WORKFLOW_ID"
             export GIT_AUTHOR_NAME=Minions GIT_AUTHOR_EMAIL=minion@imdevinc.com
             export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
-            export GIT_AUTHOR_DATE='2000-01-01T00:00:00Z' GIT_COMMITTER_DATE="$GIT_AUTHOR_DATE"
+            export GIT_AUTHOR_DATE='2000-01-01T00:00:00Z'
+            export GIT_COMMITTER_DATE="$GIT_AUTHOR_DATE"
             head=$(git commit-tree "$tree" -p "$WORKFLOW_BASE" -m "chore: apply minion change $WORKFLOW_ID")
             remote=$(github_git ls-remote origin "refs/heads/$branch" | cut -f1)
             if [[ -z "$remote" ]]; then
