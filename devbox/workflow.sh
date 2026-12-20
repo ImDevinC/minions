@@ -78,6 +78,28 @@ verify_go() {
     done
 }
 
+verify_yaml() {
+    local path
+    local -a files=()
+    for path in "$@"; do
+        if [[ -f "$path" ]]; then files+=("$PWD/$path"); fi
+    done
+    if (( ${#files[@]} == 0 )); then
+        profile=yaml-deletions
+        return
+    fi
+    profile=yaml
+    if ! timeout 120 env -i HOME="$HOME" PATH="$PATH" TMPDIR=/tmp CGO_ENABLED=0 GOTOOLCHAIN=local GOWORK=off \
+        go -C /opt/minions/yamlcheck build -mod=readonly -buildvcs=false -o /workspace/yamlcheck . > /tmp/verify.log 2>&1; then
+        printf 'verify:yaml-tool' > /dev/termination-log
+        exit 1
+    fi
+    if ! timeout 40 /workspace/yamlcheck "${files[@]}" >> /tmp/verify.log 2>&1; then
+        printf 'verify:yaml-syntax' > /dev/termination-log
+        exit 1
+    fi
+}
+
 case "$WORKFLOW_STEP" in
     fetch)
         ref=$(base_ref)
@@ -139,20 +161,24 @@ case "$WORKFLOW_STEP" in
         if [[ "$WORKFLOW_STEP" = verify ]]; then
             git diff --cached --check "$WORKFLOW_BASE"
             git diff --cached --name-only --no-renames -z "$WORKFLOW_BASE" > /workspace/paths
-            docs_only=true
             go_paths=()
+            yaml_paths=()
             npm_change=false
             while IFS= read -r -d '' path; do
                 case "$path" in
                     *.md|*.rst) ;;
-                    *.go|*/testdata/*.json|testdata/*.json) docs_only=false; go_paths+=("$path") ;;
+                    *.go|*/testdata/*.json|testdata/*.json) go_paths+=("$path") ;;
+                    *.yaml|*.yml) yaml_paths+=("$path") ;;
                     *.js|*.jsx|*.ts|*.tsx|*.mjs|*.cjs|*.mts|*.cts|*.css|*.html|*.json)
-                        docs_only=false; npm_change=true ;;
+                        npm_change=true ;;
                     *) unsupported file-type ;;
                 esac
             done < /workspace/paths
             git checkout-index -a
-            if "$docs_only"; then
+            if (( ${#yaml_paths[@]} )); then
+                if (( ${#go_paths[@]} )) || "$npm_change"; then unsupported mixed-yaml; fi
+                verify_yaml "${yaml_paths[@]}"
+            elif (( ${#go_paths[@]} == 0 )) && ! "$npm_change"; then
                 profile=docs
             elif (( ${#go_paths[@]} )) && ! "$npm_change"; then
                 profile=go

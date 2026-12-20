@@ -243,8 +243,13 @@ func (r *Runner) advance(ctx context.Context, run db.PilotRun) (db.PilotUpdate, 
 			return candidate(observation.Output, observation.Result), nil
 		case "verify":
 			profile, tree, _ := strings.Cut(observation.Result, ":")
-			evidence := map[string]string{"go": "Local Go tests passed.", "npm": "Local npm tests passed.",
-				"docs": "Documentation diff check passed. No application tests ran."}[profile]
+			evidence := map[string]string{
+				"docs":           "Documentation diff check passed. No application tests ran.",
+				"go":             "Local Go tests passed.",
+				"npm":            "Local npm tests passed.",
+				"yaml":           "Changed YAML parsed successfully. No Helm rendering or cluster validation ran.",
+				"yaml-deletions": "YAML deletions passed the Git diff check. No YAML files were added or edited.",
+			}[profile]
 			if evidence != "" && sha.MatchString(tree) {
 				return db.PilotUpdate{Step: "publish", Tree: tree, Evidence: evidence}, nil
 			}
@@ -270,12 +275,18 @@ func verificationFailure(result string) string {
 		return "A changed Go file has no enclosing go.mod."
 	case "unsupported:mixed-types":
 		return "Local verification does not support a patch that mixes Go and npm changes."
+	case "unsupported:mixed-yaml":
+		return "Local verification does not support a patch that mixes YAML with Go or npm changes."
 	case "unsupported:nested-npm":
 		return "Local npm verification does not support nested projects."
 	case "unsupported:npm-project":
 		return "Local npm verification requires a root project with a package lock and test script, without workspaces."
 	case "verify:go-tests":
 		return "Local Go tests failed or timed out."
+	case "verify:yaml-syntax":
+		return "A changed YAML file could not be parsed, or the YAML check timed out."
+	case "verify:yaml-tool":
+		return "The local verifier could not build the YAML syntax checker."
 	default:
 		return ""
 	}

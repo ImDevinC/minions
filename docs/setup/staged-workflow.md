@@ -23,10 +23,11 @@ New tasks use the staged workflow on GitHub repositories accessible to the Minio
 | Profile | Runs on | Local check |
 | --- | --- | --- |
 | Documentation | Markdown and reStructuredText only | `git diff --check`; no application tests |
+| YAML | YAML changes, optionally with documentation | Check the diff and parse any added or edited YAML using the Go toolchain. Deletions require no parser. No Helm rendering or cluster validation runs. |
 | Go | Go source and JSON fixtures with an enclosing `go.mod` | `go test -mod=readonly -buildvcs=false ./...` in each affected module, with CGO and workspaces disabled |
 | npm | JavaScript, TypeScript, CSS, HTML and JSON in a root project with a lockfile and test script | `npm ci --ignore-scripts` and `npm --ignore-scripts test` |
 
-The image supplies the Go and Node toolchains. Unsupported file types, projects and mixed Go/npm changes stop before publication. Dependency manifests, GitHub workflows, and Git and OpenCode configuration are protected. The workflow rejects trees with symlinks or submodules.
+The image supplies the Go and Node toolchains. Unsupported file types, projects and patches that mix Go, npm or YAML profiles stop before publication. Dependency manifests, GitHub workflows, and Git and OpenCode configuration are protected. The workflow rejects trees with symlinks or submodules.
 
 If the default branch advances before publication, the run stops rather than rebasing an unverified tree. A failure after a push can leave the run branch on GitHub. Check it before retrying.
 

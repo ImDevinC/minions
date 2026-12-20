@@ -116,6 +116,7 @@ COPY config/ /etc/opencode/
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY workflow-opencode.json /opt/minions/workflow-opencode.json
 COPY workflow.sh /opt/minions/workflow.sh
+COPY yamlcheck/ /opt/minions/yamlcheck/
 RUN chmod +x /usr/local/bin/entrypoint.sh /opt/minions/workflow.sh
 
 # Set working directory
