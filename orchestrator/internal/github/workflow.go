@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
+	"time"
+	"unicode"
 
 	"github.com/google/go-github/v84/github"
 )
@@ -132,27 +135,35 @@ func (m *Manager) WorkflowDraft(ctx context.Context, repo, target, branch, base,
 	return pr.GetHTMLURL(), nil
 }
 
+// WorkflowCheckResult reports the conclusion and available details for a failed check.
+type WorkflowCheckResult struct {
+	Conclusion string
+	Link       string
+	Name       string
+	Reason     string
+}
+
 // WorkflowCheck reports the GitHub checks observed on the published revision.
-func (m *Manager) WorkflowCheck(ctx context.Context, repo, branch, head string) (string, error) {
+func (m *Manager) WorkflowCheck(ctx context.Context, repo, branch, head string) (WorkflowCheckResult, error) {
 	token, err := m.WorkflowToken(ctx, repo, "checks")
 	if err != nil {
-		return "", err
+		return WorkflowCheckResult{}, err
 	}
 	owner, name, _ := parseRepo(repo)
 	client := github.NewClient(nil).WithAuthToken(token)
 	ref, _, err := client.Git.GetRef(ctx, owner, name, "refs/heads/"+branch)
 	if err != nil {
-		return "", err
+		return WorkflowCheckResult{}, err
 	}
 	if ref.GetObject().GetSHA() != head {
-		return "head_changed", nil
+		return WorkflowCheckResult{Conclusion: "head_changed"}, nil
 	}
 	options := &github.ListCheckRunsOptions{Filter: github.String("latest"), ListOptions: github.ListOptions{PerPage: 100}}
 	var observed, waiting, passed bool
 	for {
 		checks, response, err := client.Checks.ListCheckRunsForRef(ctx, owner, name, head, options)
 		if err != nil {
-			return "", err
+			return WorkflowCheckResult{}, err
 		}
 		for _, check := range checks.CheckRuns {
 			if check.GetHeadSHA() != head {
@@ -166,7 +177,7 @@ func (m *Manager) WorkflowCheck(ctx context.Context, repo, branch, head string) 
 			case conclusion == "success":
 				passed = true
 			case conclusion != "neutral" && conclusion != "skipped":
-				return conclusion, nil
+				return workflowCheckFailure(ctx, client, owner, name, check), nil
 			}
 		}
 		if response.NextPage == 0 {
@@ -176,10 +187,58 @@ func (m *Manager) WorkflowCheck(ctx context.Context, repo, branch, head string) 
 	}
 	switch {
 	case !observed || waiting:
-		return "", nil
+		return WorkflowCheckResult{}, nil
 	case passed:
-		return "success", nil
+		return WorkflowCheckResult{Conclusion: "success"}, nil
 	default:
-		return "no_checks_passed", nil
+		return WorkflowCheckResult{Conclusion: "no_checks_passed"}, nil
 	}
+}
+
+// workflowCheckFailure keeps the result even if GitHub cannot return the annotations.
+func workflowCheckFailure(ctx context.Context, client *github.Client, owner, repo string, check *github.CheckRun) WorkflowCheckResult {
+	result := WorkflowCheckResult{
+		Conclusion: check.GetConclusion(),
+		Name:       checkText(check.GetName(), 120),
+		Link:       fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, check.GetID()),
+		Reason:     checkText(check.GetOutput().GetTitle(), 300),
+	}
+	if link, err := url.Parse(check.GetHTMLURL()); err == nil && link.Scheme == "https" && link.Host == "github.com" &&
+		link.User == nil && strings.HasPrefix(strings.ToLower(link.Path), strings.ToLower("/"+owner+"/"+repo+"/")) {
+		result.Link = link.String()
+	}
+	if check.GetOutput().GetAnnotationsCount() == 0 {
+		return result
+	}
+	annotationContext, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	annotations, _, err := client.Checks.ListCheckRunAnnotations(annotationContext, owner, repo, check.GetID(), &github.ListOptions{PerPage: 30})
+	if err != nil {
+		return result
+	}
+	for _, annotation := range annotations {
+		if reason := checkText(annotation.GetMessage(), 300); annotation.GetAnnotationLevel() == "failure" && reason != "" {
+			result.Reason = reason
+			break
+		}
+	}
+	return result
+}
+
+// checkText keeps GitHub diagnostic text on one line and within notification limits.
+func checkText(text string, limit int) string {
+	text = strings.Join(strings.FieldsFunc(text, func(r rune) bool {
+		return unicode.IsSpace(r) || !unicode.IsPrint(r)
+	}), " ")
+	if len(text) <= limit {
+		return text
+	}
+	end := 0
+	for index := range text {
+		if index > limit-3 {
+			break
+		}
+		end = index
+	}
+	return text[:end] + "..."
 }

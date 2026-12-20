@@ -31,7 +31,7 @@ base_ref() {
 }
 
 unsupported() {
-    printf unsupported > /dev/termination-log
+    printf 'unsupported:%s' "$1" > /dev/termination-log
     exit 1
 }
 
@@ -40,15 +40,42 @@ reject_links() {
     if grep -Eq '^(120000|160000) ' /workspace/tree; then exit 1; fi
 }
 
-reject_nested_project() {
+reject_nested_npm_project() {
     local path dir
     while IFS= read -r -d '' path; do
         dir=$path
         while [[ "$dir" = */* ]]; do
             dir=${dir%/*}
-            if [[ -f "$dir/$1" ]]; then unsupported; fi
+            if [[ -f "$dir/package.json" ]]; then unsupported nested-npm; fi
         done
     done < /workspace/paths
+}
+
+verify_go() {
+    local path dir remaining deadline=$((SECONDS + 220))
+    local -a modules=()
+    local -A seen=()
+    for path in "$@"; do
+        dir="./$path"
+        while [[ "$dir" != . ]]; do
+            dir=${dir%/*}
+            if [[ -f "$dir/go.mod" ]]; then break; fi
+        done
+        [[ -f "$dir/go.mod" ]] || unsupported missing-go-module
+        if [[ ! ${seen[$dir]+found} ]]; then
+            seen["$dir"]=1
+            modules+=("$dir")
+        fi
+    done
+    mkdir -p /workspace/go-tmp
+    for dir in "${modules[@]}"; do
+        remaining=$((deadline - SECONDS))
+        if (( remaining <= 0 )) || ! timeout "$remaining" env -i HOME="$HOME" PATH="$PATH" GOTMPDIR=/workspace/go-tmp \
+            CGO_ENABLED=0 GOTOOLCHAIN=local GOWORK=off go -C "$dir" test -mod=readonly -buildvcs=false ./... >> /tmp/verify.log 2>&1; then
+            printf 'verify:go-tests' > /dev/termination-log
+            exit 1
+        fi
+    done
 }
 
 case "$WORKFLOW_STEP" in
@@ -113,34 +140,33 @@ case "$WORKFLOW_STEP" in
             git diff --cached --check "$WORKFLOW_BASE"
             git diff --cached --name-only --no-renames -z "$WORKFLOW_BASE" > /workspace/paths
             docs_only=true
-            go_change=false
+            go_paths=()
             npm_change=false
             while IFS= read -r -d '' path; do
                 case "$path" in
                     *.md|*.rst) ;;
-                    *.go|*/testdata/*.json|testdata/*.json) docs_only=false; go_change=true ;;
+                    *.go|*/testdata/*.json|testdata/*.json) docs_only=false; go_paths+=("$path") ;;
                     *.js|*.jsx|*.ts|*.tsx|*.mjs|*.cjs|*.mts|*.cts|*.css|*.html|*.json)
                         docs_only=false; npm_change=true ;;
-                    *) unsupported ;;
+                    *) unsupported file-type ;;
                 esac
             done < /workspace/paths
             git checkout-index -a
             if "$docs_only"; then
                 profile=docs
-            elif "$go_change" && ! "$npm_change" && [[ -f go.mod ]]; then
-                reject_nested_project go.mod
+            elif (( ${#go_paths[@]} )) && ! "$npm_change"; then
                 profile=go
-                mkdir -p /workspace/go-tmp
-                timeout 220 env -i HOME="$HOME" PATH="$PATH" GOTMPDIR=/workspace/go-tmp \
-                    CGO_ENABLED=0 GOTOOLCHAIN=local GOWORK=off go test -mod=readonly -buildvcs=false ./... > /tmp/verify.log 2>&1
-            elif "$npm_change" && ! "$go_change" && [[ -f package-lock.json && ! -f npm-shrinkwrap.json ]] &&
-                    jq -e '(.scripts.test | type == "string" and length > 0) and ((.workspaces // []) | length == 0)' package.json >/dev/null; then
-                reject_nested_project package.json
+                verify_go "${go_paths[@]}"
+            elif (( ${#go_paths[@]} )); then
+                unsupported mixed-types
+            else
+                [[ -f package-lock.json && ! -f npm-shrinkwrap.json ]] &&
+                    jq -e '(.scripts.test | type == "string" and length > 0) and ((.workspaces // []) | length == 0)' package.json >/dev/null ||
+                    unsupported npm-project
+                reject_nested_npm_project
                 profile=npm
                 timeout 100 env -i HOME="$HOME" PATH="$PATH" CI=true npm ci --ignore-scripts --no-audit --no-fund > /tmp/verify.log 2>&1
                 timeout 120 env -i HOME="$HOME" PATH="$PATH" CI=true npm --ignore-scripts test >> /tmp/verify.log 2>&1
-            else
-                unsupported
             fi
             git diff --quiet --no-ext-diff
             [[ "$(git write-tree)" = "$tree" ]]

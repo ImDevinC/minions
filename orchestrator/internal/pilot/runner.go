@@ -162,17 +162,25 @@ func (r *Runner) advance(ctx context.Context, run db.PilotRun) (db.PilotUpdate, 
 		if time.Since(run.ChangedAt) >= 25*time.Minute {
 			return failure("Draft PR remains open. GitHub checks did not report a result in time."), nil
 		}
-		conclusion, err := r.GitHub.WorkflowCheck(ctx, run.Repo, branch, run.Head)
+		check, err := r.GitHub.WorkflowCheck(ctx, run.Repo, branch, run.Head)
 		if err != nil {
 			return db.PilotUpdate{}, err
 		}
-		switch conclusion {
+		switch check.Conclusion {
 		case "":
 			return db.PilotUpdate{Delay: 90 * time.Second}, nil
 		case "success":
 			return db.PilotUpdate{Complete: true, Evidence: run.Evidence + " Observed GitHub checks passed."}, nil
+		case "head_changed":
+			return failure("Draft PR remains open. Its branch no longer matches the verified commit."), nil
+		case "no_checks_passed":
+			return failure("Draft PR remains open. GitHub reported only skipped or neutral checks."), nil
 		default:
-			return failure(fmt.Sprintf("Draft PR remains open. GitHub CI: %s.", conclusion)), nil
+			reason := fmt.Sprintf("Draft PR remains open. GitHub check %q: %s.\n%s", check.Name, check.Conclusion, check.Link)
+			if check.Reason != "" {
+				reason += "\n" + check.Reason
+			}
+			return failure(reason), nil
 		}
 	}
 	missingPublication := run.Subject == "" || run.Summary == ""
@@ -223,8 +231,10 @@ func (r *Runner) advance(ctx context.Context, run db.PilotRun) (db.PilotUpdate, 
 	}
 	switch observation.Phase {
 	case "Failed":
-		if run.Step == "verify" && observation.Result == "unsupported" {
-			return failure("No supported local verification profile for this change. No PR was opened."), nil
+		if run.Step == "verify" {
+			if reason := verificationFailure(observation.Result); reason != "" {
+				return failure(reason + " No PR was opened."), nil
+			}
 		}
 		return failure("The " + run.Step + " stage failed. No additional publication was attempted."), nil
 	case "Succeeded":
@@ -246,6 +256,28 @@ func (r *Runner) advance(ctx context.Context, run db.PilotRun) (db.PilotUpdate, 
 		return failure("Stage returned invalid evidence."), nil
 	default:
 		return db.PilotUpdate{Delay: 6 * time.Second}, nil
+	}
+}
+
+// verificationFailure describes an expected verifier failure without copying test output.
+func verificationFailure(result string) string {
+	switch result {
+	case "unsupported":
+		return "No supported local verification profile for this change."
+	case "unsupported:file-type":
+		return "The patch changes a file type that local verification does not support."
+	case "unsupported:missing-go-module":
+		return "A changed Go file has no enclosing go.mod."
+	case "unsupported:mixed-types":
+		return "Local verification does not support a patch that mixes Go and npm changes."
+	case "unsupported:nested-npm":
+		return "Local npm verification does not support nested projects."
+	case "unsupported:npm-project":
+		return "Local npm verification requires a root project with a package lock and test script, without workspaces."
+	case "verify:go-tests":
+		return "Local Go tests failed or timed out."
+	default:
+		return ""
 	}
 }
 

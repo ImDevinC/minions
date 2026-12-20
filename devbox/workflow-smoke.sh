@@ -15,6 +15,10 @@ printf '{"name":"sample","version":"1.0.0","scripts":{"test":"node --test"}}\n' 
 printf '{"name":"sample","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"sample","version":"1.0.0"}}}\n' > package-lock.json
 printf 'require("node:assert").equal(1, 1)\n' > example.test.js
 printf '[sample]\n' > sample.toml
+mkdir -p services/nested
+printf 'module example.org/nested\n\ngo 1.24\n' > services/nested/go.mod
+printf 'package nested\n\nfunc value() int { return 1 }\n' > services/nested/value.go
+printf 'package nested\nimport "testing"\nfunc TestValue(t *testing.T) { if value() != 1 { t.Fatal("unexpected value") } }\n' > services/nested/value_test.go
 git add .
 git -c user.name=Test -c user.email=test@example.org commit -qm initial
 base=$(git rev-parse HEAD)
@@ -84,7 +88,9 @@ run_publish() {
 run_case README.md 'A docs change.' 'docs:[a-f0-9]{40}'
 run_publish "$(cut -d: -f2 "$scratch/result")"
 run_case example.go 'func extra() int { return 2 }' 'go:[a-f0-9]{40}'
+run_case services/nested/value.go 'func extra() int { return 2 }' 'go:[a-f0-9]{40}'
+run_case services/nested/value_test.go 'func TestFailure(t *testing.T) { t.Fatal("regression") }' 'verify:go-tests' 1
 run_case example.test.js 'require("node:assert").equal(2, 2)' 'npm:[a-f0-9]{40}'
-run_case sample.toml 'value = 1' unsupported 1
+run_case sample.toml 'value = 1' 'unsupported:file-type' 1
 run_case example.test.js 'require("node:assert").equal(1, 2)' '' 1
 run_case package.json '{"protected":true}' '' 1
