@@ -114,7 +114,8 @@ func (s *MinionStore) AdvancePilot(ctx context.Context, advance func(PilotRun) (
 	} else if update.Complete {
 		status = StatusCompleted
 	}
-	_, err = tx.Exec(ctx, `UPDATE minions SET status=$2, started_at=COALESCE(started_at,now()),
+	_, err = tx.Exec(ctx, `UPDATE minions SET status=$2,
+		started_at=CASE WHEN $2='terminated' THEN started_at ELSE COALESCE(started_at,now()) END,
 		completed_at=CASE WHEN $3 THEN COALESCE(completed_at,now()) ELSE completed_at END,
 		pr_url=COALESCE(NULLIF($4,''),pr_url), error=NULLIF($5,''), last_activity_at=now()
 		WHERE id=$1`, run.ID, status, update.Complete, update.PR, update.Failure)

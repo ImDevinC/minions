@@ -22,6 +22,10 @@ type mockOrchestrator struct {
 	setAnswerFunc          func(ctx context.Context, minionID string, answer string) error
 }
 
+func (m *mockOrchestrator) GetWorkflowReference(context.Context, string, string, string) (string, error) {
+	return "", nil
+}
+
 func (m *mockOrchestrator) CreateMinion(ctx context.Context, req orchestrator.CreateMinionRequest) (*orchestrator.CreateMinionResponse, error) {
 	if m.createFunc != nil {
 		return m.createFunc(ctx, req)

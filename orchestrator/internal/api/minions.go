@@ -862,6 +862,7 @@ type ClarificationAnswerRequest struct {
 	Expected string `json:"expected,omitempty"`
 	Question string `json:"question,omitempty"`
 	Message  string `json:"message,omitempty"`
+	UseSaved bool   `json:"use_saved,omitempty"`
 }
 
 // ClarificationResponse is the response body for PATCH /api/minions/{id}/clarification.
@@ -957,6 +958,8 @@ func (h *MinionHandler) HandleClarificationAnswer(w http.ResponseWriter, r *http
 		return
 	}
 
+	saveOnly := chi.URLParam(r, "draft") != ""
+
 	// Set clarification answer
 	round, err := h.minions.PilotRound(r.Context(), id)
 	if err == nil && round > 0 && req.Author != "" {
@@ -964,13 +967,18 @@ func (h *MinionHandler) HandleClarificationAnswer(w http.ResponseWriter, r *http
 			h.writeError(w, http.StatusForbidden, "workflow reply requires the authorized Discord adapter", "WORKFLOW_ACCESS_DENIED")
 			return
 		}
-		if len(req.Answer) > 8000 || len(req.Question) > 1500 || (req.Question == "") != (req.Message == "") {
+		if len(req.Answer) > 8000 || len(req.Question) > 1500 || (req.Question == "") != (req.Message == "") ||
+			(saveOnly && (req.UseSaved || req.Question != "")) {
 			h.writeError(w, http.StatusBadRequest, "invalid workflow clarification", "INVALID_CLARIFICATION")
 			return
 		}
 		err = h.minions.ApplyPilotReply(r.Context(), db.PilotReply{ID: id, Answer: req.Answer, Author: req.Author,
-			Channel: req.Channel, Expected: req.Expected, Question: req.Question, Message: req.Message})
+			Channel: req.Channel, Expected: req.Expected, Question: req.Question, Message: req.Message, SaveOnly: saveOnly, UseSaved: req.UseSaved})
 	} else if err == nil {
+		if saveOnly || req.UseSaved {
+			h.writeError(w, http.StatusBadRequest, "invalid workflow clarification", "INVALID_CLARIFICATION")
+			return
+		}
 		err = h.minions.SetClarificationAnswer(r.Context(), db.SetClarificationAnswerParams{ID: id, Answer: req.Answer})
 	}
 	if err != nil {
@@ -989,6 +997,7 @@ func (h *MinionHandler) HandleClarificationAnswer(w http.ResponseWriter, r *http
 
 	h.logger.Info("clarification answer set",
 		"minion_id", id,
+		"saved_for_recheck", saveOnly,
 	)
 
 	w.Header().Set("Content-Type", "application/json")
@@ -1096,6 +1105,34 @@ func parseTimestamp(s string) (time.Time, error) {
 	return time.Parse(time.RFC3339, s)
 }
 
+// HandleWorkflowReference returns a bounded run summary to the Discord adapter.
+func (h *MinionHandler) HandleWorkflowReference(w http.ResponseWriter, r *http.Request) {
+	if !h.workflowDiscordAuthorized(r) {
+		h.writeError(w, http.StatusForbidden, "workflow reference requires the authorized Discord adapter", "WORKFLOW_ACCESS_DENIED")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		h.writeError(w, http.StatusBadRequest, "invalid minion id", "INVALID_ID")
+		return
+	}
+	query := r.URL.Query()
+	summary, err := h.minions.WorkflowReference(r.Context(), id, query.Get("author"), query.Get("channel"))
+	if errors.Is(err, db.ErrNotFound) {
+		h.writeError(w, http.StatusNotFound, "minion not found", "NOT_FOUND")
+		return
+	}
+	if err != nil {
+		h.logger.Error("failed to get workflow reference", "minion_id", id, "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal server error", "")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(summary); err != nil {
+		h.logger.Error("failed to encode workflow reference", "error", err)
+	}
+}
+
 // HandleGetByClarificationMessageID handles GET /api/minions/by-clarification/{messageId}.
 // Looks up a minion by its Discord clarification message ID.
 // Includes discord_user_id from the joined users table for reply validation.
@@ -1123,9 +1160,10 @@ func (h *MinionHandler) HandleGetByClarificationMessageID(w http.ResponseWriter,
 		discordUserID = *minion.OwnerDiscordID
 	}
 	var round int
+	var pendingAnswer string
 	var clarificationAnswer *string
 	if h.workflowDiscordAuthorized(r) {
-		round, err = h.minions.PilotRound(r.Context(), minion.ID)
+		round, pendingAnswer, err = h.minions.PilotClarification(r.Context(), minion.ID, messageID)
 		if err != nil {
 			h.writeError(w, http.StatusInternalServerError, "internal server error", "")
 			return
@@ -1146,6 +1184,7 @@ func (h *MinionHandler) HandleGetByClarificationMessageID(w http.ResponseWriter,
 		DiscordUserID         string  `json:"discord_user_id"`
 		WorkflowRound         int     `json:"workflow_round,omitempty"`
 		ClarificationAnswer   *string `json:"clarification_answer,omitempty"`
+		PendingAnswer         string  `json:"pending_answer,omitempty"`
 	}{
 		ID:                    minion.ID.String(),
 		Repo:                  minion.Repo,
@@ -1157,6 +1196,7 @@ func (h *MinionHandler) HandleGetByClarificationMessageID(w http.ResponseWriter,
 		DiscordUserID:         discordUserID,
 		WorkflowRound:         round,
 		ClarificationAnswer:   clarificationAnswer,
+		PendingAnswer:         pendingAnswer,
 	}
 
 	w.Header().Set("Content-Type", "application/json")

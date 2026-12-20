@@ -84,10 +84,12 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 		r.Get("/minions/by-matrix-clarification/{eventId}", minionHandler.HandleGetByMatrixClarificationEventID)
 		r.Get("/minions/{id}", minionHandler.HandleGet)
 		r.Get("/minions/{id}/events", minionHandler.HandleGetEvents)
+		r.Get("/minions/{id}/workflow-reference", minionHandler.HandleWorkflowReference)
 		r.Delete("/minions/{id}", minionHandler.HandleDelete)
 		r.Post("/minions/{id}/callback", minionHandler.HandleCallback)
 		r.Patch("/minions/{id}/clarification", minionHandler.HandleClarification)
 		r.Patch("/minions/{id}/clarification-answer", minionHandler.HandleClarificationAnswer)
+		r.Patch("/minions/{id}/clarification-answer/{draft:draft}", minionHandler.HandleClarificationAnswer)
 
 		// WebSocket stream endpoint
 		if streamHandler != nil {

@@ -55,6 +55,24 @@ func TestPilotCheckpointRecovery(t *testing.T) {
 	}
 	reply := db.PilotReply{ID: id, Author: user.String(), Channel: "channel", Expected: "first", Answer: "Search",
 		Message: "second", Question: "Which syntax?"}
+	draft := db.PilotReply{ID: id, Author: user.String(), Channel: "channel", Expected: "first", Answer: "Search", SaveOnly: true}
+	if err := store.ApplyPilotReply(ctx, draft); err != nil {
+		t.Fatal(err)
+	}
+	round, answer, err := db.NewMinionStore(pool).PilotClarification(ctx, id, "first")
+	if err != nil || round != 1 || answer != "Search" {
+		t.Fatalf("saved reply was not recovered: %d, %q, %v", round, answer, err)
+	}
+	notReady, _, err = store.AdvancePilot(ctx, nil)
+	if err != nil || notReady.ID != uuid.Nil {
+		t.Fatalf("saving the reply queued the run: %v, %v", notReady.ID, err)
+	}
+	stale := reply
+	stale.Answer, stale.UseSaved = "Different answer", true
+	if err := store.ApplyPilotReply(ctx, stale); !errors.Is(err, db.ErrInvalidStatusTransition) {
+		t.Fatalf("decision for a different saved answer was not rejected: %v", err)
+	}
+	reply.UseSaved = true
 	if err := store.ApplyPilotReply(ctx, reply); err != nil {
 		t.Fatal(err)
 	}
@@ -62,6 +80,10 @@ func TestPilotCheckpointRecovery(t *testing.T) {
 		t.Fatalf("stale first answer was not rejected: %v", err)
 	}
 	reply.Expected, reply.Answer, reply.Message, reply.Question = "second", "Go", "", ""
+	draft.Expected, draft.Answer = "second", "Go"
+	if err := store.ApplyPilotReply(ctx, draft); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.ApplyPilotReply(ctx, reply); err != nil {
 		t.Fatal(err)
 	}
@@ -102,5 +124,13 @@ func TestPilotCheckpointRecovery(t *testing.T) {
 	finished, err := store.GetByID(ctx, id)
 	if err != nil || finished.Status != db.StatusCompleted || finished.PRURL == nil {
 		t.Fatalf("unexpected final result: %v, %v", finished, err)
+	}
+	evidence, err := store.WorkflowReference(ctx, id, user.String(), "channel")
+	if err != nil || evidence != "Run "+id.String()+" (example/project): completed.\nVerification: Checks passed" {
+		t.Fatalf("unexpected workflow reference: %q, %v", evidence, err)
+	}
+	_, err = store.WorkflowReference(ctx, id, user.String(), "another-channel")
+	if !errors.Is(err, db.ErrNotFound) {
+		t.Fatalf("workflow reference in a different channel was not rejected: %v", err)
 	}
 }
