@@ -79,12 +79,18 @@ case "$WORKFLOW_STEP" in
             curl -fsS "${api_auth[@]}" --max-time 15 -H 'Content-Type: application/json' -d @- "$url/session/$session/prompt" >/dev/null
         curl -fsS "${api_auth[@]}" --max-time 1500 -X POST "$url/experimental/session/$session/wait" >/dev/null
         curl -fsS "${api_auth[@]}" --max-time 10 "$url/session/$session" | jq -e '.data.outcome == "succeeded"' >/dev/null
-        kill "$server"
-        wait "$server" || true
-        trap - EXIT
         git add -A
         git diff --cached --binary --no-ext-diff --no-textconv "$base" > /workspace/candidate.diff
         test "$(wc -c < /workspace/candidate.diff)" -le 240000
+        if [[ -s /workspace/candidate.diff ]]; then
+            # Keep the metadata within Kubernetes' termination message limit. Logs carry the patch.
+            curl -fsS "${api_auth[@]}" --max-time 10 "$url/session/$session/message?type=assistant&order=desc&limit=1" |
+                jq -r '[.data[0].content[]? | select(.type == "text") | .text] | join("") |
+                    if utf8bytelength <= 3500 then . else "" end' > /dev/termination-log
+        fi
+        kill "$server"
+        wait "$server" || true
+        trap - EXIT
         digest=$(sha256sum /workspace/candidate.diff)
         printf '%s:%s\n' "$base" "${digest%% *}"
         cat /workspace/candidate.diff
@@ -147,7 +153,9 @@ case "$WORKFLOW_STEP" in
             export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
             export GIT_AUTHOR_DATE='2000-01-01T00:00:00Z'
             export GIT_COMMITTER_DATE="$GIT_AUTHOR_DATE"
-            head=$(git commit-tree "$tree" -p "$WORKFLOW_BASE" -m "chore: apply minion change $WORKFLOW_ID")
+            subject=$(cat /task/subject.txt)
+            test -n "$subject"
+            head=$(git commit-tree "$tree" -p "$WORKFLOW_BASE" -m "$subject")
             remote=$(github_git ls-remote origin "refs/heads/$branch" | cut -f1)
             if [[ -z "$remote" ]]; then
                 [[ "$(github_git ls-remote origin "refs/heads/$WORKFLOW_TARGET" | cut -f1)" = "$WORKFLOW_BASE" ]]

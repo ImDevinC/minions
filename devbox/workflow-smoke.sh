@@ -50,6 +50,8 @@ run_case() {
 
 run_publish() {
     local id=00000000-0000-4000-8000-000000000001 tree=$1 head first_head="" attempt
+    local subject='docs: explain character filter options'
+    printf '%s' "$subject" > "$scratch/subject.txt"
     git clone --quiet --bare . "$scratch/remote.git"
     for attempt in 1 2; do
         : > "$scratch/result"
@@ -57,6 +59,7 @@ run_publish() {
             --tmpfs /workspace:exec,uid=1000,gid=1000 --tmpfs /tmp:mode=1777 \
             --mount "type=bind,src=$scratch/remote.git,dst=/remote.git" \
             --mount "type=bind,src=$scratch/patch.diff,dst=/task/patch.diff,readonly" \
+            --mount "type=bind,src=$scratch/subject.txt,dst=/task/subject.txt,readonly" \
             --mount "type=bind,src=$scratch/result,dst=/dev/termination-log" \
             -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=url.file:///remote.git.insteadOf \
             -e GIT_CONFIG_VALUE_0=https://github.com/example/project.git \
@@ -68,6 +71,7 @@ run_publish() {
         [[ "$(cat "$scratch/result")" == "$head" ]]
         [[ "$(git --git-dir="$scratch/remote.git" rev-parse "$head^{tree}")" == "$tree" ]]
         [[ "$(git --git-dir="$scratch/remote.git" rev-parse "$head^")" == "$base" ]]
+        [[ "$(git --git-dir="$scratch/remote.git" show -s --format=%s "$head")" == "$subject" ]]
         [[ "$(git --git-dir="$scratch/remote.git" rev-parse refs/heads/release/default)" == "$base" ]]
         if [[ -z "$first_head" ]]; then
             first_head=$head

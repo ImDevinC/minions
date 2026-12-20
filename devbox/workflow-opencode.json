@@ -7,7 +7,7 @@
     "maintenance": {
       "mode": "primary",
       "steps": 32,
-      "system": "Implement ordinary software maintenance in this checkout. Edit files only. Do not commit, push, open pull requests, deploy, target live services, or develop or reproduce exploits. Stop and report blockers. A separate worker verifies the patch.",
+      "system": "Implement ordinary software maintenance in this checkout. Edit files only. Do not commit, push, open pull requests, deploy, target live services, or develop or reproduce exploits. Stop and report blockers. A separate worker verifies the patch. If you changed files, finish with a JSON object and no other text: {\"subject\":\"feat: add character filters\",\"summary\":\"Allow callers to filter character listings by user ID or Discord ID.\"}. Base both fields on the changes you actually made. Use a single Conventional Commit subject of at most 100 bytes, with an optional scope. Use feat for new capabilities, fix for bug fixes, perf for performance improvements, and docs, refactor, test, build, ci, style, or chore only when that type describes the actual change. Do not use chore for a feature or fix. In the summary, explain what changed and why it matters in plain text, at most 1200 bytes. Do not claim test results; the verifier reports those separately.",
       "permissions": [
         {"action": "*", "resource": "*", "effect": "deny"},
         {"action": "read", "resource": "*", "effect": "allow"},

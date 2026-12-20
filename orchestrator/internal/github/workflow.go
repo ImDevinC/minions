@@ -2,12 +2,23 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/google/go-github/v84/github"
 )
+
+// ErrWorkflowSubjectMismatch indicates that the published commit has an unexpected message.
+var ErrWorkflowSubjectMismatch = errors.New("published commit does not match the saved subject")
+
+// WorkflowPublication contains the saved change description and verification evidence.
+type WorkflowPublication struct {
+	Evidence string
+	Subject  string
+	Summary  string
+}
 
 // WorkflowRepository resolves the target branch using the App installation for this repository.
 func (m *Manager) WorkflowRepository(ctx context.Context, repo string) (string, error) {
@@ -66,10 +77,10 @@ func (m *Manager) WorkflowToken(ctx context.Context, repo, access string) (strin
 	return token.GetToken(), nil
 }
 
-// WorkflowDraft returns a matching PR or creates it as a draft when permitted.
-func (m *Manager) WorkflowDraft(ctx context.Context, repo, target, branch, base, head, evidence string, create bool) (string, error) {
+// WorkflowDraft returns a matching PR or creates a draft if publication is present.
+func (m *Manager) WorkflowDraft(ctx context.Context, repo, target, branch, base, head string, publication *WorkflowPublication) (string, error) {
 	access := "find-draft"
-	if create {
+	if publication != nil {
 		access = "draft"
 	}
 	token, err := m.WorkflowToken(ctx, repo, access)
@@ -90,7 +101,7 @@ func (m *Manager) WorkflowDraft(ctx context.Context, repo, target, branch, base,
 		}
 		return prs[0].GetHTMLURL(), nil
 	}
-	if !create {
+	if publication == nil {
 		return "", nil
 	}
 	for refName, expected := range map[string]string{"refs/heads/" + target: base, "refs/heads/" + branch: head} {
@@ -102,10 +113,18 @@ func (m *Manager) WorkflowDraft(ctx context.Context, repo, target, branch, base,
 			return "", fmt.Errorf("branch changed before draft creation")
 		}
 	}
+	commit, _, err := client.Git.GetCommit(ctx, owner, name, head)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSuffix(commit.GetMessage(), "\n") != publication.Subject {
+		return "", ErrWorkflowSubjectMismatch
+	}
 	pr, _, err := client.PullRequests.Create(ctx, owner, name, &github.NewPullRequest{
-		Title: github.String("chore: apply Minions change"),
+		Title: github.String(publication.Subject),
 		Head:  github.String(branch), Base: github.String(target), Draft: github.Bool(true),
-		Body: github.String("Created by an AI coding agent.\n\n" + evidence + "\n\nReview the changes and GitHub checks before merging."),
+		Body: github.String("Created by an AI coding agent.\n\n## Summary\n\n" + publication.Summary +
+			"\n\n## Verification\n\n" + publication.Evidence + "\n\nReview the changes and GitHub checks before merging."),
 	})
 	if err != nil {
 		return "", err

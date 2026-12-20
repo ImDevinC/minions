@@ -69,12 +69,14 @@ func TestPilotCheckpointRecovery(t *testing.T) {
 	if err != nil || len(queued) != 0 {
 		t.Fatalf("legacy spawner must not see this run: %v, %v", queued, err)
 	}
+	subject := "docs: explain character filter options"
+	summary := "Document how to filter characters by user ID or Discord ID."
 	for _, next := range []struct {
 		expected string
 		update   db.PilotUpdate
 	}{
 		{"implement", db.PilotUpdate{Target: "release/default"}},
-		{"implement", db.PilotUpdate{Step: "verify", Base: "base", Patch: "patch"}},
+		{"implement", db.PilotUpdate{Step: "verify", Base: "base", Patch: "patch", Subject: subject, Summary: summary}},
 		{"verify", db.PilotUpdate{Step: "publish", Tree: "tree"}},
 		{"publish", db.PilotUpdate{Head: "head"}},
 		{"publish", db.PilotUpdate{Step: "ci", PR: "https://github.com/example/project/pull/1"}},
@@ -87,6 +89,9 @@ func TestPilotCheckpointRecovery(t *testing.T) {
 			}
 			if next.update.Target == "" && run.Target != "release/default" {
 				t.Fatalf("target branch not recovered: %q", run.Target)
+			}
+			if run.Step != "implement" && (run.Subject != subject || run.Summary != summary) {
+				t.Fatalf("publication metadata not recovered: %q, %q", run.Subject, run.Summary)
 			}
 			return next.update, nil
 		})
