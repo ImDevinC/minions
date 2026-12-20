@@ -15,6 +15,7 @@ type PilotRun struct {
 	Channel                                    *string
 	Room, PR                                   *string
 	Repo, Target, Evidence                     string
+	Subject, Summary                           string
 	Platform                                   Platform
 	ID                                         uuid.UUID
 	Status                                     MinionStatus
@@ -24,6 +25,7 @@ type PilotRun struct {
 // PilotUpdate describes the next checkpoint or a terminal outcome.
 type PilotUpdate struct {
 	Base, Head, Patch, Step, Tree, PR, Failure, Evidence string
+	Subject, Summary                                     string
 	Delay                                                time.Duration
 	Complete                                             bool
 	Target                                               string
@@ -69,13 +71,13 @@ func (s *MinionStore) AdvancePilot(ctx context.Context, advance func(PilotRun) (
 	err = tx.QueryRow(ctx, `
 		SELECT m.id,m.status,m.model,m.task || COALESCE(E'\n\nRequester clarification:\n' || m.clarification_answer,''),
 			m.discord_channel_id,m.matrix_room_id,m.pr_url,m.platform,m.repo,p.target_branch,p.evidence,
-			p.step,p.base_sha,p.head_sha,p.patch,p.tree_sha,p.changed_at
+			p.step,p.base_sha,p.head_sha,p.patch,p.tree_sha,p.changed_at,p.commit_subject,p.change_summary
 		FROM minion_pilot_runs p JOIN minions m ON m.id=p.minion_id
 		WHERE p.step <> 'done' AND p.next_poll <= now()
 			AND m.status IN ('pending','running','terminated')
 		ORDER BY p.next_poll,m.id LIMIT 1 FOR UPDATE OF m,p SKIP LOCKED
 	`).Scan(&run.ID, &run.Status, &run.Model, &run.Task, &run.Channel, &run.Room, &run.PR, &run.Platform, &run.Repo, &run.Target, &run.Evidence,
-		&run.Step, &run.Base, &run.Head, &run.Patch, &run.Tree, &run.ChangedAt)
+		&run.Step, &run.Base, &run.Head, &run.Patch, &run.Tree, &run.ChangedAt, &run.Subject, &run.Summary)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return run, update, nil
 	}
@@ -97,8 +99,10 @@ func (s *MinionStore) AdvancePilot(ctx context.Context, advance func(PilotRun) (
 			changed_at=CASE WHEN step <> $2 OR $9 THEN now() ELSE changed_at END,
 			base_sha=COALESCE(NULLIF($4,''),base_sha), head_sha=COALESCE(NULLIF($5,''),head_sha),
 			patch=COALESCE(NULLIF($6,''),patch), tree_sha=COALESCE(NULLIF($7,''),tree_sha),
-			evidence=COALESCE(NULLIF($8,''),evidence), target_branch=COALESCE(NULLIF($10,''),target_branch)
-		WHERE minion_id=$1`, run.ID, update.Step, update.Delay.Seconds(), update.Base, update.Head, update.Patch, update.Tree, update.Evidence, run.Status == StatusPending, update.Target)
+			evidence=COALESCE(NULLIF($8,''),evidence), target_branch=COALESCE(NULLIF($10,''),target_branch),
+			commit_subject=COALESCE(NULLIF($11,''),commit_subject), change_summary=COALESCE(NULLIF($12,''),change_summary)
+		WHERE minion_id=$1`, run.ID, update.Step, update.Delay.Seconds(), update.Base, update.Head, update.Patch, update.Tree, update.Evidence,
+		run.Status == StatusPending, update.Target, update.Subject, update.Summary)
 	if err != nil {
 		return run, update, err
 	}
@@ -110,7 +114,8 @@ func (s *MinionStore) AdvancePilot(ctx context.Context, advance func(PilotRun) (
 	} else if update.Complete {
 		status = StatusCompleted
 	}
-	_, err = tx.Exec(ctx, `UPDATE minions SET status=$2, started_at=COALESCE(started_at,now()),
+	_, err = tx.Exec(ctx, `UPDATE minions SET status=$2,
+		started_at=CASE WHEN $2='terminated' THEN started_at ELSE COALESCE(started_at,now()) END,
 		completed_at=CASE WHEN $3 THEN COALESCE(completed_at,now()) ELSE completed_at END,
 		pr_url=COALESCE(NULLIF($4,''),pr_url), error=NULLIF($5,''), last_activity_at=now()
 		WHERE id=$1`, run.ID, status, update.Complete, update.PR, update.Failure)

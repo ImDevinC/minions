@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/google/uuid"
@@ -184,14 +185,23 @@ func (h *WebhookHandler) handleFailed(req WebhookRequest) error {
 	}
 
 	// Truncate very long error messages for Discord
-	const maxErrorLen = 500
+	const maxErrorLen = 1500
 	if len(errorSummary) > maxErrorLen {
-		errorSummary = errorSummary[:maxErrorLen] + "..."
+		end := maxErrorLen
+		for !utf8.RuneStart(errorSummary[end]) {
+			end--
+		}
+		errorSummary = errorSummary[:end] + "..."
 	}
 
 	msg := fmt.Sprintf("❌ Minion failed: %s", errorSummary)
+	if req.PRURL != "" {
+		msg += "\nDraft PR: " + req.PRURL
+	}
 
-	_, err := h.discord.ChannelMessageSend(req.DiscordChannelID, msg)
+	_, err := h.discord.ChannelMessageSendComplex(req.DiscordChannelID, &discordgo.MessageSend{
+		Content: msg, AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{}},
+	})
 	if err != nil {
 		return fmt.Errorf("failed to send failure message: %w", err)
 	}

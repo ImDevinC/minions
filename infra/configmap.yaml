@@ -181,6 +181,15 @@ data:
     );
     CREATE INDEX IF NOT EXISTS idx_minion_pilot_ready ON minion_pilot_runs(next_poll) WHERE step <> 'done';
 
+  014_workflow_publication.sql: |
+    ALTER TABLE minion_pilot_runs
+        ADD COLUMN IF NOT EXISTS commit_subject text NOT NULL DEFAULT '',
+        ADD COLUMN IF NOT EXISTS change_summary text NOT NULL DEFAULT '';
+
+  015_workflow_clarification_answer.sql: |
+    ALTER TABLE minion_pilot_runs
+        ADD COLUMN IF NOT EXISTS pending_clarification_answer text NOT NULL DEFAULT '';
+
 ---
 # GitHub Webhook approved repos configuration
 # Lists repos that can trigger minion spawning via PR comments

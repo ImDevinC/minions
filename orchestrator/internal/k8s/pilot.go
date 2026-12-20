@@ -3,6 +3,7 @@ package k8s
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/google/uuid"
@@ -19,6 +20,7 @@ type PilotStage struct {
 	Model, ProviderVariable           string
 	GitHubToken                       string
 	Repository, Target, ProviderValue string
+	Subject                           string
 }
 
 // PilotObservation describes the state of a stage pod.
@@ -82,16 +84,20 @@ func (c *Client) createPilot(ctx context.Context, stage PilotStage, image string
 	if stage.Step == "implement" {
 		dataKey = "task.txt"
 	}
+	data := map[string]string{dataKey: stage.Input}
+	if stage.Step == "publish" {
+		data["subject.txt"] = stage.Subject
+	}
 	on, off := true, false
-	maps := c.clientset.CoreV1().ConfigMaps(Namespace)
-	_, err := maps.Create(ctx, &core.ConfigMap{
+	configMaps := c.clientset.CoreV1().ConfigMaps(Namespace)
+	_, err := configMaps.Create(ctx, &core.ConfigMap{
 		ObjectMeta: meta.ObjectMeta{Name: name, Labels: labels},
-		Data:       map[string]string{dataKey: stage.Input}, Immutable: &on,
+		Data:       data, Immutable: &on,
 	}, meta.CreateOptions{})
 	if apierrors.IsAlreadyExists(err) {
 		var existing *core.ConfigMap
-		existing, err = maps.Get(ctx, name, meta.GetOptions{})
-		if err == nil && (existing.Labels["minion-id"] != stage.ID.String() || existing.Data[dataKey] != stage.Input) {
+		existing, err = configMaps.Get(ctx, name, meta.GetOptions{})
+		if err == nil && (existing.Labels["minion-id"] != stage.ID.String() || !maps.Equal(existing.Data, data)) {
 			return fmt.Errorf("stage input does not match %s", name)
 		}
 	}

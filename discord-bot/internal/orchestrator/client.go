@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 )
 
@@ -56,6 +57,32 @@ type Client struct {
 	baseURL       string
 	apiToken      string
 	httpClient    *http.Client
+}
+
+// GetWorkflowReference returns the diagnostics available to this requester in this channel.
+func (c *Client) GetWorkflowReference(ctx context.Context, id, author, channel string) (string, error) {
+	query := url.Values{"author": {author}, "channel": {channel}}
+	endpoint := c.baseURL + "/api/minions/" + url.PathEscape(id) + "/workflow-reference?" + query.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.apiToken)
+	req.Header.Set("X-Minions-Workflow-Token", c.WorkflowToken)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		return "", nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("workflow reference: HTTP %d", resp.StatusCode)
+	}
+	var evidence string
+	err = json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&evidence)
+	return evidence, err
 }
 
 // NewClient creates a new orchestrator client.
@@ -239,6 +266,7 @@ type MinionByClarificationResponse struct {
 	ClarificationQuestion *string `json:"clarification_question,omitempty"`
 	DiscordChannelID      *string `json:"discord_channel_id,omitempty"`
 	DiscordUserID         string  `json:"discord_user_id"`
+	PendingAnswer         string  `json:"pending_answer,omitempty"`
 }
 
 // GetByClarificationMessageID looks up a minion by its Discord clarification message ID.
@@ -292,6 +320,8 @@ type SetClarificationAnswerRequest struct {
 	Expected string `json:"expected,omitempty"`
 	Question string `json:"question,omitempty"`
 	Message  string `json:"message,omitempty"`
+	SaveOnly bool   `json:"-"`
+	UseSaved bool   `json:"use_saved,omitempty"`
 }
 
 // SetClarificationAnswer sets the user's answer and transitions the minion to pending.
@@ -308,6 +338,9 @@ func (c *Client) ApplyClarificationReply(ctx context.Context, minionID string, r
 	}
 
 	url := fmt.Sprintf("%s/api/minions/%s/clarification-answer", c.baseURL, minionID)
+	if req.SaveOnly {
+		url += "/draft"
+	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPatch, url, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("create request: %w", err)

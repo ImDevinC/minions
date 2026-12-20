@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
+	"github.com/google/uuid"
 
 	"github.com/imdevinc/minions/discord-bot/internal/clarify"
 	"github.com/imdevinc/minions/discord-bot/internal/command"
@@ -45,6 +48,7 @@ type Orchestrator interface {
 	ClarificationLookup
 	SetClarification(context.Context, string, orchestrator.SetClarificationRequest) error
 	ApplyClarificationReply(context.Context, string, orchestrator.SetClarificationAnswerRequest) error
+	GetWorkflowReference(context.Context, string, string, string) (string, error)
 }
 
 // ClarificationEvaluator evaluates tasks for clarification needs.
@@ -150,6 +154,8 @@ func (h *MessageHandler) Handle(s *discordgo.Session, m *discordgo.MessageCreate
 	evalCtx, evalCancel := context.WithTimeout(context.Background(), OperationTimeout)
 	defer evalCancel()
 
+	cmd.Task = h.addWorkflowReferences(evalCtx, cmd.Task, m.Author.ID, m.ChannelID)
+
 	// Evaluate clarification first, then create a minion exactly once with the correct initial state.
 	result, err := h.clarification.EvaluateWithRetry(evalCtx, cmd.Repo, cmd.Task)
 	if err != nil {
@@ -166,6 +172,45 @@ func (h *MessageHandler) Handle(s *discordgo.Session, m *discordgo.MessageCreate
 	}
 
 	h.submitWorkflow(s, m, cmd, result)
+}
+
+var workflowLinks = regexp.MustCompile(`https?://[^\s<>()]+`)
+
+// addWorkflowReferences resolves control panel links using the authenticated orchestrator client.
+func (h *MessageHandler) addWorkflowReferences(ctx context.Context, task, author, channel string) string {
+	base, err := url.Parse(h.controlPanelURL)
+	if err != nil || base.Host == "" {
+		return task
+	}
+	prefix := strings.TrimRight(base.Path, "/") + "/minions/"
+	seen := make(map[uuid.UUID]bool)
+	for _, raw := range workflowLinks.FindAllString(task, -1) {
+		link, err := url.Parse(strings.TrimRight(raw, ".,;"))
+		if err != nil || link.Scheme != base.Scheme || !strings.EqualFold(link.Host, base.Host) || link.User != nil {
+			continue
+		}
+		path, ok := strings.CutPrefix(link.Path, prefix)
+		if !ok {
+			continue
+		}
+		id, err := uuid.Parse(path)
+		if err != nil || seen[id] {
+			continue
+		}
+		seen[id] = true
+		lookup, cancel := context.WithTimeout(ctx, 2*time.Second)
+		evidence, err := h.orchestrator.GetWorkflowReference(lookup, id.String(), author, channel)
+		cancel()
+		if err != nil {
+			h.logger.Warn("could not load linked workflow diagnostics", "run", id, "error", err)
+		} else if evidence != "" {
+			task += "\n\nLinked run diagnostics:\n" + evidence
+		}
+		if len(seen) == 3 {
+			break
+		}
+	}
+	return task
 }
 
 // submitWorkflow saves the first question before posting it to Discord.
@@ -408,6 +453,23 @@ func (h *MessageHandler) handleWorkflowReply(ctx context.Context, s *discordgo.S
 	if minion.DiscordChannelID == nil || *minion.DiscordChannelID != m.ChannelID {
 		return
 	}
+	retry := strings.EqualFold(strings.TrimSpace(answer), "retry") && minion.PendingAnswer != ""
+	if retry {
+		answer = minion.PendingAnswer
+	}
+	req := orchestrator.SetClarificationAnswerRequest{
+		Answer: answer, Author: m.Author.ID, Channel: m.ChannelID, Expected: m.MessageReference.MessageID,
+	}
+	if !retry {
+		req.SaveOnly = true
+		if err := h.orchestrator.ApplyClarificationReply(ctx, minion.ID, req); err != nil {
+			h.logger.Warn("could not save clarification reply", "run", minion.ID, "error", err)
+			_, _ = s.ChannelMessageSendReply(m.ChannelID, "Could not save this reply. Check that it answers the current question.", m.Reference())
+			return
+		}
+		req.SaveOnly = false
+	}
+	req.UseSaved = true
 	task := minion.Task
 	if minion.ClarificationAnswer != nil {
 		task += "\n\nPrevious requester clarification:\n" + *minion.ClarificationAnswer
@@ -418,19 +480,19 @@ func (h *MessageHandler) handleWorkflowReply(ctx context.Context, s *discordgo.S
 	task += "\n\nRequester reply:\n" + answer
 	result, err := h.clarification.EvaluateWithRetry(ctx, minion.Repo, task)
 	if err != nil {
-		_, _ = s.ChannelMessageSendReply(m.ChannelID, "Could not check the answer. Reply again to retry.", m.Reference())
+		h.logger.Warn("could not check saved clarification reply", "run", minion.ID, "round", minion.WorkflowRound, "error", err)
+		_, _ = s.ChannelMessageSendReply(m.ChannelID, "Your answer is saved. Reply `retry` to the question to check it again.", m.Reference())
 		return
-	}
-	req := orchestrator.SetClarificationAnswerRequest{
-		Answer: answer, Author: m.Author.ID, Channel: m.ChannelID, Expected: m.MessageReference.MessageID,
 	}
 	if !result.Ready {
 		if minion.WorkflowRound >= 2 {
-			_, _ = s.ChannelMessageSendReply(m.ChannelID, "The task is still unclear. Please submit a new request with the missing details.", m.Reference())
+			_, _ = s.ChannelMessageSendReply(m.ChannelID, "The task is still unclear. Reply to the current question with more detail.", m.Reference())
 			return
 		}
 		question, err := sendWorkflowQuestion(s, m, "One follow-up:\n"+result.Question+"\n\nReply to this message.")
 		if err != nil {
+			h.logger.Warn("could not deliver clarification follow-up", "run", minion.ID, "error", err)
+			_, _ = s.ChannelMessageSendReply(m.ChannelID, "Your answer is saved. Reply `retry` to the question to check it again.", m.Reference())
 			return
 		}
 		req.Question, req.Message = result.Question, question.ID
