@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -105,9 +106,15 @@ var codebaseStructureQuestionPhrases = []string{
 
 // openAIRequest is the request body for the OpenAI-compatible API.
 type openAIRequest struct {
-	Model     string    `json:"model"`
-	MaxTokens int       `json:"max_tokens"`
-	Messages  []message `json:"messages"`
+	Model     string            `json:"model"`
+	MaxTokens int               `json:"max_tokens"`
+	Messages  []message         `json:"messages"`
+	Reasoning *reasoningOptions `json:"reasoning,omitempty"`
+}
+
+// reasoningOptions controls reasoning on supported OpenRouter models.
+type reasoningOptions struct {
+	Effort string `json:"effort"`
 }
 
 type message struct {
@@ -123,6 +130,12 @@ type openAIResponse struct {
 			Content string `json:"content"`
 		} `json:"message"`
 	} `json:"choices"`
+	Usage struct {
+		CompletionTokens        int `json:"completion_tokens"`
+		CompletionTokensDetails struct {
+			ReasoningTokens int `json:"reasoning_tokens"`
+		} `json:"completion_tokens_details"`
+	} `json:"usage"`
 	Error *struct {
 		Message string `json:"message"`
 		Type    string `json:"type"`
@@ -136,11 +149,19 @@ func (c *OpenAIClient) Evaluate(ctx context.Context, repo, task string) (*LLMRes
 
 	reqBody := openAIRequest{
 		Model:     c.model,
-		MaxTokens: 256, // Clarification responses should be short
+		MaxTokens: 1024,
 		Messages: []message{
 			{Role: "system", Content: clarificationPrompt},
 			{Role: "user", Content: userContent},
 		},
+	}
+
+	// DeepSeek V4.1 Flash defaults to high reasoning on OpenRouter. The
+	// reasoning tokens share the output budget with READY or the questions.
+	if endpoint, err := url.Parse(c.baseURL); err == nil &&
+		strings.EqualFold(endpoint.Hostname(), "openrouter.ai") &&
+		c.model == "deepseek/deepseek-v4.1-flash" {
+		reqBody.Reasoning = &reasoningOptions{Effort: "none"}
 	}
 
 	body, err := json.Marshal(reqBody)
@@ -188,7 +209,8 @@ func (c *OpenAIClient) Evaluate(ctx context.Context, repo, task string) (*LLMRes
 	text := strings.TrimSpace(choice.Message.Content)
 	switch {
 	case choice.FinishReason == "length":
-		return nil, fmt.Errorf("clarification model reached its output limit")
+		return nil, fmt.Errorf("clarification model reached its output limit (model %s, budget %d, completion tokens %d, reasoning tokens %d)",
+			c.model, reqBody.MaxTokens, apiResp.Usage.CompletionTokens, apiResp.Usage.CompletionTokensDetails.ReasoningTokens)
 	case text == "":
 		return nil, fmt.Errorf("clarification model returned no decision (finish reason: %.40q)", choice.FinishReason)
 	case !strings.EqualFold(text, "READY") && (!strings.HasSuffix(text, "?") || len(text) > 1500):
